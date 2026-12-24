@@ -3,6 +3,8 @@
 import { WALL } from './constants.js';
 import { normalizeDef, autoGameplay } from './mapkit.js';
 import { DUST2 } from './dust2.js';
+import { decodeFine } from './meshbake.js';
+import { dropNav } from './nav.js';
 
 export const MAT = { WALL: 0, SAND: 1, TILE: 2, TUNNEL: 3, CRATE: 4, PLANK: 5, DARK: 6, COBBLE: 7, GRASS: 8, CONCRETE: 9, METAL: 10, SNOW: 11, ASPHALT: 12 };
 export const MAT_NAMES = ['دیوار', 'ماسه', 'کاشی', 'تونل', 'جعبه', 'تخته', 'تیره', 'سنگ‌فرش', 'چمن', 'بتن', 'فلز', 'برف', 'آسفالت'];
@@ -278,6 +280,28 @@ export function wallHeights(m) {
   m.wallH = wh; return wh;
 }
 
+// ---- fine collision assets (0.25 m): attached asynchronously on Cloudflare, read synchronously on Node ----
+const fineCache = new Map();
+let nodeFs = null;
+try { if (typeof process !== 'undefined' && process.versions && process.versions.node && process.getBuiltinModule) nodeFs = process.getBuiltinModule('fs'); } catch {}
+export function attachFineCollision(url, bytes) {
+  const fine = bytes && bytes.fh ? bytes : decodeFine(bytes);
+  fineCache.set(url, fine);
+  for (const m of cache.values()) if (m.def.fine && m.def.fine.url === url) { m.fine = fine; dropNav(m.id); }
+  return fine;
+}
+export function getFineCollision(def) {
+  const f = def && def.fine; if (!f || !f.url) return null;
+  if (fineCache.has(f.url)) return fineCache.get(f.url);
+  if (nodeFs && /^\/mapmesh\/[a-z0-9_.-]+\.col$/i.test(f.url)) {
+    const name = f.url.slice('/mapmesh/'.length);
+    for (const rel of ['../../public/mapmesh/', '../maps-mesh/']) {
+      try { return attachFineCollision(f.url, nodeFs.readFileSync(new URL(rel + name, import.meta.url))); } catch {}
+    }
+  }
+  return null;
+}
+
 export function buildMap(def) {
   normalizeDef(def);
   const S = def.scale || 1, [W, H] = def.size, N = W * H;
@@ -308,7 +332,7 @@ export function buildMap(def) {
     crates.push({ x, z, w, d, base, h, kind, color });
     each(x, z, x + w, z + d, (i) => { heights[i] = base + h; mat[i] = MAT.CRATE; rampIdx[i] = -1; });
   }
-  const m = { id: def.id, name: def.name, def, W, H, heights, floor, ceil, mat, ramps, rampIdx, crates, theme: def.theme };
+  const m = { id: def.id, name: def.name, def, W, H, heights, floor, ceil, mat, ramps, rampIdx, crates, theme: def.theme, fine: getFineCollision(def) };
   m.doors = makeDoors(m, def);
   m.spawnPoints = {};
   for (const t of ['T', 'CT']) m.spawnPoints[t] = def.spawns[t].map(([x, z]) => ({ x: x + 0.5, z: z + 0.5, y: floor[z * W + x], yaw: def.yaw[t] }));

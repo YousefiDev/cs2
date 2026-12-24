@@ -200,10 +200,11 @@ export async function bakeMesh(manifest, bin, opts = {}) {
   log.push(`invisible-floor cells filled ${voidFilled}`); prog('یکپارچه‌سازی', 0.65); await tick();
 
   // ---------- 8. boxes / cars / barrels as crates ----------
+  let groundRef = null;
   const cells = (z0, z1, x0, x1, fn) => { for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) if (x >= 0 && z >= 0 && x < W && z < H) fn(z * W + x, x, z); };
   const D4 = [[0, 1], [1, 0], [0, -1], [-1, 0]];
   // ground = grey opening (9x9) of the floor
-  const hfill = Float32Array.from(h); { // nearest fill for holes (multi-source BFS)
+  const hfill = Float32Array.from(h); groundRef = hfill; { // nearest fill for holes (multi-source BFS)
     const q = []; for (let i = 0; i < N; i++) if (fin(h[i])) q.push(i); let head = 0;
     while (head < q.length) { const c = q[head++], x = c % W, z = (c - x) / W; for (const [dx, dz] of D4) { const a = x + dx, bb = z + dz; if (a < 0 || bb < 0 || a >= W || bb >= H) continue; const ci = bb * W + a; if (!fin(hfill[ci])) { hfill[ci] = hfill[c]; q.push(ci); } } }
     for (let i = 0; i < N; i++) if (!fin(hfill[i])) hfill[i] = 0;
@@ -371,6 +372,7 @@ export async function bakeMesh(manifest, bin, opts = {}) {
   const walkN = walkCount();
   log.push(`walkable cells ${walkN} (${(100 * walkN / N).toFixed(0)}%), roofs ${roofs.length}, wall zones ${wallZones.length}, props ${propsOut.length}, lamps ${lampsOut.length}`);
   prog('پایان', 1);
+  const fineBaked = opts.fine === false ? null : await bakeFine(manifest, bin, { scale, X0, Z0, Y0, GX0, GZ0, YB, W, H, groundRef, prog, maxWallTop: opts.maxWallTop });
   const id = (opts.id || 'mesh_map').toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 32);
   const def = {
     id, name: opts.name || manifest.name || id, size: [W, H], scale: 1, cs2: true, theme: opts.theme || { preset: 'desert' }, skyline: { min: 10, edge: 15 },
@@ -378,8 +380,133 @@ export async function bakeMesh(manifest, bin, opts = {}) {
     spawns: gp.spawns, yaw: gp.yaw, sites: gp.sites, buy: gp.buy, routes: {}, holds: {}, callouts: gp.callouts,
     // world = mesh * scale + (ox, oy, oz); the original mesh is drawn by meshview.js, the grid above is what players collide with
     mesh: { url: opts.meshUrl || '', scale, ox: -GX0, oy: -YB, oz: -GZ0 },
+    ...(fineBaked ? { fine: fineBaked.meta } : {}),
   };
-  return { def, log, stats: { W, H, walk: walkN, crates: crateDefs.length, scale }, debug: opts.debug ? { cand, hFlood: dbgFlood, hFinal: h, used, GX0, GZ0, YB, W, H, V, NX, NZ, NY, X0, Z0, Y0 } : undefined };
+  return { def, fine: fineBaked && fineBaked.bytes, log, stats: { W, H, walk: walkN, crates: crateDefs.length, scale }, debug: opts.debug ? { cand, hFlood: dbgFlood, hFinal: h, used, GX0, GZ0, YB, W, H, V, NX, NZ, NY, X0, Z0, Y0 } : undefined };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fine collision grid (0.25 m cells): the 1 m heightfield cannot describe sub-metre wall thickness or half-metre wall
+// offsets, which is why characters got stuck on invisible walls or walked through real ones. The fine grid is voxelised
+// straight from the same mesh (0.25 x 0.25 m columns, 0.25 m vertical), aligned with GX0/GZ0/YB so it matches the
+// rendered mesh 1:1. It is written as a small standalone binary asset (/mapmesh/<id>.col) and loaded by both client
+// and server; the map definition only keeps a short reference so Cloudflare's 128 KiB DO value limit is never exceeded.
+const FCS = 0.25, FVY = 0.25, FSTEP = 0.15, SOLID = 32767;
+const FINEMAGIC = [0x43, 0x53, 0x46, 0x43];   // "CSFC"
+
+// Is there a walkable surface at voxel (x,z,y) with 1.75 m of free space above it?
+export function fineStandable(V, NX, NZ, NY, vi, x, z, y) {
+  if (y >= NY - 7 || !(V[vi(x, z, y)] & UP)) return false;
+  const o = vi(x, z, y);
+  for (let k = 1; k <= 7; k++) if (V[o + k] & OCC) return false;
+  return true;
+}
+
+export function encodeFine(fh, fc, w, h, cs = FCS) {
+  const rle = (a) => { const out = []; let v = a[0], c = 1; for (let i = 1; i < a.length; i++) { if (a[i] === v && c < 32000) c++; else { out.push(v, c); v = a[i]; c = 1; } } out.push(v, c); return out; };
+  const A = rle(fh), B = rle(fc);
+  const bytes = new Uint8Array(12 + (A.length + B.length) * 2);
+  bytes.set(FINEMAGIC, 0); bytes[4] = 1; bytes[5] = Math.round(cs * 100);
+  new DataView(bytes.buffer).setUint16(6, w, true); new DataView(bytes.buffer).setUint16(8, h, true);
+  const dv = new DataView(bytes.buffer); let p = 12;
+  for (const v of A) { dv.setInt16(p, v, true); p += 2; }
+  for (const v of B) { dv.setInt16(p, v, true); p += 2; }
+  return bytes;
+}
+export function decodeFine(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (u8.length < 12 || u8[0] !== 67 || u8[1] !== 83 || u8[2] !== 70 || u8[3] !== 67 || u8[4] !== 1) throw new Error('bad fine collision file');
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), cs = u8[5] / 100, w = dv.getUint16(6, true), h = dv.getUint16(8, true), n = w * h;
+  const fh = new Int16Array(n), fc = new Int16Array(n);
+  let p = 12, k = 0;
+  while (p + 4 <= u8.byteLength && k < n) { const v = dv.getInt16(p, true), c = dv.getInt16(p + 2, true); p += 4; for (let j = 0; j < c && k < n; j++) fh[k++] = v; }
+  k = 0;
+  while (p + 4 <= u8.byteLength && k < n) { const v = dv.getInt16(p, true), c = dv.getInt16(p + 2, true); p += 4; for (let j = 0; j < c && k < n; j++) fc[k++] = v; }
+  if (k < n) throw new Error('truncated fine collision file');
+  return { cs, w, h, fh, fc };
+}
+
+// Voxelise the mesh at FCS and derive per-fine-cell floor / ceiling / wall-top heights (centimetres, game Y=0).
+export async function bakeFine(manifest, bin, ref) {
+  const { scale, X0, Z0, Y0, GX0, GZ0, YB, W, H, groundRef, prog } = ref;
+  const b = manifest.bounds, mn = b.min.map((v) => v * scale), mx = b.max.map((v) => v * scale);
+  const FX0 = mn[0] - 1, FZ0 = mn[2] - 1, FY0 = mn[1] - 0.5;
+  const NX = Math.ceil((mx[0] - FX0) / FCS) + 2, NZ = Math.ceil((mx[2] - FZ0) / FCS) + 2, NY = Math.ceil((mx[1] - FY0) / FVY) + 2;
+  if (NX * NZ * NY > 420e6) throw new Error('ابعاد مش خیلی بزرگ است');
+  const V = new Uint8Array(NX * NZ * NY), vi = (x, z, y) => (x * NZ + z) * NY + y;
+
+  let done = 0, total = manifest.geometries.length;
+  for (const g of manifest.geometries) {
+    const nv = g.vertexCount, ni = g.indexCount;
+    const q = new Uint16Array(bin, g.pos, nv * 3), idx = g.index32 ? new Uint32Array(bin, g.idx, ni) : new Uint16Array(bin, g.idx, ni);
+    const P = new Float32Array(nv * 3), kx = g.posRange[0] / 65535 * scale, ky = g.posRange[1] / 65535 * scale, kz = g.posRange[2] / 65535 * scale;
+    const ax = g.posMin[0] * scale, ay = g.posMin[1] * scale, az = g.posMin[2] * scale;
+    for (let i = 0; i < nv; i++) { P[i * 3] = ax + q[i * 3] * kx; P[i * 3 + 1] = ay + q[i * 3 + 1] * ky; P[i * 3 + 2] = az + q[i * 3 + 2] * kz; }
+    for (let t = 0; t < ni; t += 3) {
+      const a = idx[t] * 3, bb = idx[t + 1] * 3, c = idx[t + 2] * 3;
+      const e1x = P[bb] - P[a], e1y = P[bb + 1] - P[a + 1], e1z = P[bb + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, ln = Math.hypot(nx, ny, nz);
+      if (ln < 1e-12) continue;
+      const nyn = ny / ln, flag = nyn > 0.7 ? UP : nyn < -0.7 ? DN : WL;
+      const e3 = Math.hypot(P[c] - P[bb], P[c + 1] - P[bb + 1], P[c + 2] - P[bb + 2]);
+      const k = Math.max(1, Math.min(700, Math.ceil(Math.max(Math.hypot(e1x, e1y, e1z), Math.hypot(e2x, e2y, e2z), e3) / FSTEP)));
+      for (let i = 0; i <= k; i++) for (let j = 0; j <= k - i; j++) {
+        const x = P[a] + (e1x * i + e2x * j) / k, y = P[a + 1] + (e1y * i + e2y * j) / k, z = P[a + 2] + (e1z * i + e2z * j) / k;
+        const ix = ((x - FX0) / FCS) | 0, iz = ((z - FZ0) / FCS) | 0, iy = ((y - FY0) / FVY) | 0;
+        if (ix >= 0 && ix < NX && iz >= 0 && iz < NZ && iy >= 0 && iy < NY) V[vi(ix, iz, iy)] |= flag;
+      }
+    }
+    prog('مش → برخورد ریز', 0.85 + ++done / total * 0.1); if (done % 4 === 0) await tick();
+  }
+  // erase the same junk colliders as the coarse pass (keep 0.4 m at the bottom so ground stays)
+  for (const c of manifest.colliders || []) {
+    if (!JUNK.test(c.name)) continue;
+    const a0 = c.min[0] * scale + 0.08, a1 = c.max[0] * scale - 0.08, b0 = c.min[1] * scale + 0.4, b1 = c.max[1] * scale - 0.08, c0 = c.min[2] * scale + 0.08, c1 = c.max[2] * scale - 0.08;
+    if (a1 <= a0 || b1 <= b0 || c1 <= c0 || Math.max(a1 - a0, b1 - b0, c1 - c0) > 14) continue;
+    const x0 = Math.max(0, ((a0 - FX0) / FCS) | 0), x1 = Math.min(NX - 1, ((a1 - FX0) / FCS) | 0), z0 = Math.max(0, ((c0 - FZ0) / FCS) | 0), z1 = Math.min(NZ - 1, ((c1 - FZ0) / FCS) | 0), y0 = Math.max(0, ((b0 - FY0) / FVY) | 0), y1 = Math.min(NY - 1, ((b1 - FY0) / FVY) | 0);
+    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const o = vi(x, z, 0); for (let y = y0; y <= y1; y++) V[o + y] &= ~OCC; }
+  }
+
+  const ratio = Math.round(1 / FCS), FW = W * ratio, FH = H * ratio, N = FW * FH;
+  const fh = new Int16Array(N).fill(SOLID), fc = new Int16Array(N).fill(SOLID);
+  const ix0 = Math.round((GX0 - FX0) / FCS), iz0 = Math.round((GZ0 - FZ0) / FCS);
+  const yCm = (k) => Math.max(0, Math.min(1400, Math.round((FY0 + (k + 0.5) * FVY - YB) * 100 / 5) * 5));
+  for (let fz = 0; fz < FH; fz++) for (let fx = 0; fx < FW; fx++) {
+    const ix = ix0 + fx, iz = iz0 + fz, idx = fz * FW + fx;
+    if (ix < 0 || iz < 0 || ix >= NX || iz >= NZ) continue;
+    const o = vi(ix, iz, 0);
+    const g = groundRef ? groundRef[(fz >> 2) * W + (fx >> 2)] : 0;
+    const gy = Math.round((g + YB - FY0) / FVY);
+    let top = 0; for (let y = NY - 1; y >= Math.max(0, gy); y--) if (V[o + y] & OCC) { top = y; break; }
+    const wallTop = Math.min(1400, Math.max(350, Math.round((FY0 + top * FVY - YB) * 100 / 5) * 5));
+    // lowest walkable up-facing surface within the plausible ground/crate band
+    let fy = -1;
+    const lo = Math.max(0, gy - 6), hi = Math.min(NY - 8, gy + 14);
+    for (let y = lo; y <= hi; y++) {
+      if (!fineStandable(V, NX, NZ, NY, vi, ix, iz, y)) continue;
+      const hy = FY0 + (y + 0.5) * FVY - YB;
+      if (hy < g - 0.6 || hy > g + 3.2) continue;
+      fy = y; break;
+    }
+    if (fy < 0) { fc[idx] = wallTop; continue; }
+    // a steep surface in the body band (0.5..2 m above the floor) means a wall passes through this column
+    let wall = false;
+    for (let y = fy + 2; y <= Math.min(NY - 1, fy + 8); y++) if (V[o + y] & WL) { wall = true; break; }
+    if (wall) { fh[idx] = SOLID; fc[idx] = Math.max(wallTop, yCm(fy + 8)); continue; }
+    fh[idx] = yCm(fy);
+    for (let y = fy + 8; y <= Math.min(NY - 1, fy + 36); y++) if (V[o + y] & OCC) { fc[idx] = yCm(y); break; }
+  }
+  // remove isolated floor speckles without eroding 1-cell walls
+  const clean = Int16Array.from(fh);
+  for (let z = 1; z < FH - 1; z++) for (let x = 1; x < FW - 1; x++) {
+    const i = z * FW + x, v = fh[i]; if (v === SOLID) continue;
+    let near = 0, sum = 0, cnt = 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dz) continue; const u = fh[(z + dz) * FW + x + dx]; if (u === SOLID) continue; if (Math.abs(u - v) <= 20) near++; sum += u; cnt++; }
+    if (near <= 2 && cnt >= 5) clean[i] = Math.round(sum / cnt / 5) * 5;
+  }
+  prog('برخورد ریز', 0.97);
+  const bytes = encodeFine(clean, fc, FW, FH, FCS);
+  return { meta: { url: '', cs: FCS, w: FW, h: FH }, fh: clean, fc, bytes };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
