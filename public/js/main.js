@@ -2,7 +2,7 @@
 import { initPauseMenu } from './pausemenu.js';
 import { initLobbyMenu } from './lobbymenu.js';
 import * as THREE from 'three';
-import { getMap, registerCustomMaps, MAP_DEFS } from '/shared/maps.js';
+import { getMap, registerCustomMaps, MAP_DEFS, loadFineCollision } from '/shared/maps.js';
 import { buildWorld } from './world.js';
 import { Sound } from './audio.js';
 import { HUD } from './hud.js';
@@ -56,7 +56,10 @@ function loadMap(id, force = false) {
   if (worldId === id && !force) return getMap(id);
   if (world) world.dispose();
   const bt = document.getElementById('brand-map'); if (bt) bt.textContent = String((MAP_DEFS[id] && MAP_DEFS[id].name) || 'Dust II').toUpperCase();
-  const m = getMap(id); world = buildWorld(scene, m, { low: Q === 'low', quality: Q, onMeshProgress: meshProg, onMeshReady: () => meshProg(1), onMeshError: () => meshProg(-1) }); applyExposure(); worldId = m.id; game && (game.map = m); return m;
+  const m = getMap(id); world = buildWorld(scene, m, { low: Q === 'low', quality: Q, onMeshProgress: meshProg, onMeshReady: () => meshProg(1), onMeshError: () => meshProg(-1) }); applyExposure(); worldId = m.id; game && (game.map = m);
+  // 0.25 m collision is a separate static asset; on Node it is read synchronously in buildMap
+  if (m.def.fine && !m.fine) loadFineCollision(m.def).then((fine) => { if (fine && worldId === m.id && world) world.refreshCollisionOverlay?.(); });
+  return m;
 }
 let game = null;
 const map = loadMap(['dust2', 'mirage', 'inferno', 'warehouse', 'bazaar', 'arena'].includes(settings.map) ? settings.map : 'dust2');

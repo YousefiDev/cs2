@@ -121,18 +121,24 @@ export async function bakeMesh(manifest, bin, opts = {}) {
     if (wx < bx0) bx0 = wx; if (wx > bx1) bx1 = wx; if (wz < bz0) bz0 = wz; if (wz > bz1) bz1 = wz; if (wy < by0) by0 = wy;
     sumX.set(r, (sumX.get(r) || 0) + x); sumZ.set(r, (sumZ.get(r) || 0) + z); sumN.set(r, (sumN.get(r) || 0) + 1);
   }
-  let GX0 = Math.floor(bx0) - 8, GZ0 = Math.floor(bz0) - 8; const YB = Math.floor(by0 * 20) / 20;
-  { // walls/floors rarely sit on whole metres: try the four half-metre shifts of the grid and keep the one that leaves the fewest cells half-covered
-    const pts = new Set(); for (let f = 0; f < nF; f++) { if (!seedSet.has(find(f))) continue; const lin = fv[f], y = lin % NY, xz = (lin - y) / NY; pts.add(xz); }
-    let best = 1e18, bs = [0, 0];
-    for (const sx of [0, 0.5]) for (const sz of [0, 0.5]) {
-      const cnt = new Map(); for (const xz of pts) { const z = xz % NZ, x = (xz - z) / NZ; const k = Math.floor(X0 + x * CS - GX0 - sx) * 100003 + Math.floor(Z0 + z * CS - GZ0 - sz); cnt.set(k, (cnt.get(k) || 0) + 1); }
-      let partial = 0; for (const n of cnt.values()) if (n < 4) partial++;
-      if (partial < best) { best = partial; bs = [sx, sz]; }
+  let GX0 = Math.floor(bx0) - 8, GZ0 = Math.floor(bz0) - 8, YB = Math.floor(by0 * 20) / 20;
+  let W, H;
+  if (opts.frame) {
+    GX0 = opts.frame.GX0; GZ0 = opts.frame.GZ0; YB = opts.frame.YB; W = opts.frame.W; H = opts.frame.H;
+    log.push(`fixed grid frame ${GX0},${GZ0},${YB} (${W}x${H})`);
+  } else {
+    { // walls/floors rarely sit on whole metres: try the four half-metre shifts of the grid and keep the one that leaves the fewest cells half-covered
+      const pts = new Set(); for (let f = 0; f < nF; f++) { if (!seedSet.has(find(f))) continue; const lin = fv[f], y = lin % NY, xz = (lin - y) / NY; pts.add(xz); }
+      let best = 1e18, bs = [0, 0];
+      for (const sx of [0, 0.5]) for (const sz of [0, 0.5]) {
+        const cnt = new Map(); for (const xz of pts) { const z = xz % NZ, x = (xz - z) / NZ; const k = Math.floor(X0 + x * CS - GX0 - sx) * 100003 + Math.floor(Z0 + z * CS - GZ0 - sz); cnt.set(k, (cnt.get(k) || 0) + 1); }
+        let partial = 0; for (const n of cnt.values()) if (n < 4) partial++;
+        if (partial < best) { best = partial; bs = [sx, sz]; }
+      }
+      GX0 += bs[0]; GZ0 += bs[1]; log.push(`grid shift ${bs[0]},${bs[1]} m (partial cells ${best})`);
     }
-    GX0 += bs[0]; GZ0 += bs[1]; log.push(`grid shift ${bs[0]},${bs[1]} m (partial cells ${best})`);
+    W = Math.ceil(bx1 - GX0) + 9; H = Math.ceil(bz1 - GZ0) + 9;
   }
-  const W = Math.ceil(bx1 - GX0) + 9, H = Math.ceil(bz1 - GZ0) + 9;
   if (W > 520 || H > 520) throw new Error(`نقشه خیلی بزرگ است (${W}x${H})`);
   const N = W * H;
 
@@ -380,7 +386,7 @@ export async function bakeMesh(manifest, bin, opts = {}) {
     spawns: gp.spawns, yaw: gp.yaw, sites: gp.sites, buy: gp.buy, routes: {}, holds: {}, callouts: gp.callouts,
     // world = mesh * scale + (ox, oy, oz); the original mesh is drawn by meshview.js, the grid above is what players collide with
     mesh: { url: opts.meshUrl || '', scale, ox: -GX0, oy: -YB, oz: -GZ0 },
-    ...(fineBaked ? { fine: fineBaked.meta } : {}),
+    ...(fineBaked ? { fine: { ...fineBaked.meta, url: '/mapmesh/' + id + '.col' } } : {}),
   };
   return { def, fine: fineBaked && fineBaked.bytes, log, stats: { W, H, walk: walkN, crates: crateDefs.length, scale }, debug: opts.debug ? { cand, hFlood: dbgFlood, hFinal: h, used, GX0, GZ0, YB, W, H, V, NX, NZ, NY, X0, Z0, Y0 } : undefined };
 }
@@ -426,14 +432,18 @@ export function decodeFine(bytes) {
   return { cs, w, h, fh, fc };
 }
 
-// Voxelise the mesh at FCS and derive per-fine-cell floor / ceiling / wall-top heights (centimetres, game Y=0).
+// Voxelise the mesh at 0.25 m using saturating coverage counts (up / down / vertical faces) instead of a single bit.
+// Photogrammetry meshes contain tiny floating fragments: a single-face hit must never create an invisible wall.
+// Real walls are vertical-face runs; floors are dense up-facing surfaces with a clear standing volume above them.
 export async function bakeFine(manifest, bin, ref) {
-  const { scale, X0, Z0, Y0, GX0, GZ0, YB, W, H, groundRef, prog } = ref;
+  const { scale, GX0, GZ0, YB, W, H, groundRef, prog } = ref;
   const b = manifest.bounds, mn = b.min.map((v) => v * scale), mx = b.max.map((v) => v * scale);
-  const FX0 = mn[0] - 1, FZ0 = mn[2] - 1, FY0 = mn[1] - 0.5;
+  const FX0 = GX0, FZ0 = GZ0, FY0 = mn[1] - 0.5;
   const NX = Math.ceil((mx[0] - FX0) / FCS) + 2, NZ = Math.ceil((mx[2] - FZ0) / FCS) + 2, NY = Math.ceil((mx[1] - FY0) / FVY) + 2;
   if (NX * NZ * NY > 420e6) throw new Error('ابعاد مش خیلی بزرگ است');
-  const V = new Uint8Array(NX * NZ * NY), vi = (x, z, y) => (x * NZ + z) * NY + y;
+  const SZ = NX * NZ * NY, vi = (x, z, y) => (x * NZ + z) * NY + y;
+  const CU = new Uint8Array(SZ), CD = new Uint8Array(SZ), CW = new Uint8Array(SZ);
+  const tu = 4, td = 4, tw = 4, wallRun = 6, ceilRun = 2, clearUp = 7, ceilBias = 0.6;
 
   let done = 0, total = manifest.geometries.length;
   for (const g of manifest.geometries) {
@@ -447,13 +457,15 @@ export async function bakeFine(manifest, bin, ref) {
       const e1x = P[bb] - P[a], e1y = P[bb + 1] - P[a + 1], e1z = P[bb + 2] - P[a + 2], e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
       const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, ln = Math.hypot(nx, ny, nz);
       if (ln < 1e-12) continue;
-      const nyn = ny / ln, flag = nyn > 0.7 ? UP : nyn < -0.7 ? DN : WL;
+      const nyn = ny / ln, arr = nyn > 0.7 ? CU : nyn < -0.7 ? CD : CW;
       const e3 = Math.hypot(P[c] - P[bb], P[c + 1] - P[bb + 1], P[c + 2] - P[bb + 2]);
       const k = Math.max(1, Math.min(700, Math.ceil(Math.max(Math.hypot(e1x, e1y, e1z), Math.hypot(e2x, e2y, e2z), e3) / FSTEP)));
       for (let i = 0; i <= k; i++) for (let j = 0; j <= k - i; j++) {
         const x = P[a] + (e1x * i + e2x * j) / k, y = P[a + 1] + (e1y * i + e2y * j) / k, z = P[a + 2] + (e1z * i + e2z * j) / k;
         const ix = ((x - FX0) / FCS) | 0, iz = ((z - FZ0) / FCS) | 0, iy = ((y - FY0) / FVY) | 0;
-        if (ix >= 0 && ix < NX && iz >= 0 && iz < NZ && iy >= 0 && iy < NY) V[vi(ix, iz, iy)] |= flag;
+        if (ix >= 0 && ix < NX && iz >= 0 && iz < NZ && iy >= 0 && iy < NY) {
+          const o = vi(ix, iz, iy); if (arr[o] < 255) arr[o]++;
+        }
       }
     }
     prog('مش → برخورد ریز', 0.85 + ++done / total * 0.1); if (done % 4 === 0) await tick();
@@ -464,49 +476,75 @@ export async function bakeFine(manifest, bin, ref) {
     const a0 = c.min[0] * scale + 0.08, a1 = c.max[0] * scale - 0.08, b0 = c.min[1] * scale + 0.4, b1 = c.max[1] * scale - 0.08, c0 = c.min[2] * scale + 0.08, c1 = c.max[2] * scale - 0.08;
     if (a1 <= a0 || b1 <= b0 || c1 <= c0 || Math.max(a1 - a0, b1 - b0, c1 - c0) > 14) continue;
     const x0 = Math.max(0, ((a0 - FX0) / FCS) | 0), x1 = Math.min(NX - 1, ((a1 - FX0) / FCS) | 0), z0 = Math.max(0, ((c0 - FZ0) / FCS) | 0), z1 = Math.min(NZ - 1, ((c1 - FZ0) / FCS) | 0), y0 = Math.max(0, ((b0 - FY0) / FVY) | 0), y1 = Math.min(NY - 1, ((b1 - FY0) / FVY) | 0);
-    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const o = vi(x, z, 0); for (let y = y0; y <= y1; y++) V[o + y] &= ~OCC; }
+    for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const o = vi(x, z, 0); for (let y = y0; y <= y1; y++) { CU[o + y] = 0; CD[o + y] = 0; CW[o + y] = 0; } }
   }
 
   const ratio = Math.round(1 / FCS), FW = W * ratio, FH = H * ratio, N = FW * FH;
   const fh = new Int16Array(N).fill(SOLID), fc = new Int16Array(N).fill(SOLID);
-  const ix0 = Math.round((GX0 - FX0) / FCS), iz0 = Math.round((GZ0 - FZ0) / FCS);
-  const yCm = (k) => Math.max(0, Math.min(1400, Math.round((FY0 + (k + 0.5) * FVY - YB) * 100 / 5) * 5));
+  const floorOK = new Uint8Array(N), wallCol = new Uint8Array(NY);
+  const yM = (k) => FY0 + (k + 0.5) * FVY - YB;
+  const yCm = (k) => Math.max(0, Math.min(1400, Math.round(yM(k) * 100 / 5) * 5));
   for (let fz = 0; fz < FH; fz++) for (let fx = 0; fx < FW; fx++) {
-    const ix = ix0 + fx, iz = iz0 + fz, idx = fz * FW + fx;
-    if (ix < 0 || iz < 0 || ix >= NX || iz >= NZ) continue;
-    const o = vi(ix, iz, 0);
-    const g = groundRef ? groundRef[(fz >> 2) * W + (fx >> 2)] : 0;
+    const idx = fz * FW + fx; if (fx >= NX || fz >= NZ) continue;
+    const o = vi(fx, fz, 0), g = groundRef ? groundRef[(fz >> 2) * W + (fx >> 2)] : 0;
     const gy = Math.round((g + YB - FY0) / FVY);
-    let top = 0; for (let y = NY - 1; y >= Math.max(0, gy); y--) if (V[o + y] & OCC) { top = y; break; }
-    const wallTop = Math.min(1400, Math.max(350, Math.round((FY0 + top * FVY - YB) * 100 / 5) * 5));
-    // lowest walkable up-facing surface within the plausible ground/crate band
-    let fy = -1;
-    const lo = Math.max(0, gy - 6), hi = Math.min(NY - 8, gy + 14);
-    for (let y = lo; y <= hi; y++) {
-      if (!fineStandable(V, NX, NZ, NY, vi, ix, iz, y)) continue;
-      const hy = FY0 + (y + 0.5) * FVY - YB;
-      if (hy < g - 0.6 || hy > g + 3.2) continue;
-      fy = y; break;
+    const loW = Math.max(0, Math.round((g + YB - 1.5 - FY0) / FVY)), hiW = Math.min(NY - 1, Math.round((g + YB + 4.0 - FY0) / FVY));
+    wallCol.fill(0);
+    let run = 0;
+    for (let y = loW; y <= hiW; y++) {
+      if (CW[o + y] >= tw) { run++; if (run >= wallRun) for (let k = y - run + 1; k <= y; k++) wallCol[k] = 1; }
+      else run = 0;
     }
-    if (fy < 0) { fc[idx] = wallTop; continue; }
-    // a steep surface in the body band (0.5..2 m above the floor) means a wall passes through this column
-    let wall = false;
-    for (let y = fy + 2; y <= Math.min(NY - 1, fy + 8); y++) if (V[o + y] & WL) { wall = true; break; }
-    if (wall) { fh[idx] = SOLID; fc[idx] = Math.max(wallTop, yCm(fy + 8)); continue; }
-    fh[idx] = yCm(fy);
-    for (let y = fy + 8; y <= Math.min(NY - 1, fy + 36); y++) if (V[o + y] & OCC) { fc[idx] = yCm(y); break; }
+    const lo = Math.max(0, gy - 10), hi = Math.min(NY - 1, gy + 10);
+    let best = -1, fallback = -1, bestD = 1e9;
+    for (let y = lo; y <= hi; y++) {
+      if (CU[o + y] < tu) continue;
+      const hy = yM(y); if (hy < g - 1.2 || hy > g + 2.0) continue;
+      const d = Math.abs(hy - g);
+      if (d < bestD) { bestD = d; fallback = y; }
+      let blocked = false;
+      for (let k = 1; k <= clearUp && y + k < NY; k++) if (wallCol[y + k]) { blocked = true; break; }
+      if (!blocked) { best = y; break; }
+    }
+    const fy = best >= 0 ? best : fallback;
+    if (fy < 0) continue;
+    fh[idx] = yCm(fy); floorOK[idx] = 1;
   }
-  // remove isolated floor speckles without eroding 1-cell walls
-  const clean = Int16Array.from(fh);
-  for (let z = 1; z < FH - 1; z++) for (let x = 1; x < FW - 1; x++) {
-    const i = z * FW + x, v = fh[i]; if (v === SOLID) continue;
-    let near = 0, sum = 0, cnt = 0;
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dz) continue; const u = fh[(z + dz) * FW + x + dx]; if (u === SOLID) continue; if (Math.abs(u - v) <= 20) near++; sum += u; cnt++; }
-    if (near <= 2 && cnt >= 5) clean[i] = Math.round(sum / cnt / 5) * 5;
+  // interpolate floors into unassigned columns from walkable neighbours with matching coarse ground
+  for (let pass = 0; pass < 12; pass++) {
+    let added = 0;
+    for (let fz = 0; fz < FH; fz++) for (let fx = 0; fx < FW; fx++) {
+      const idx = fz * FW + fx; if (floorOK[idx]) continue;
+      const g = groundRef ? groundRef[(fz >> 2) * W + (fx >> 2)] : 0;
+      let cnt = 0, sum = 0; const r = Math.min(12, 2 + pass);
+      for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
+        const d2 = dx * dx + dz * dz; if (d2 > r * r || (!dx && !dz)) continue;
+        const a = fx + dx, b = fz + dz; if (a < 0 || b < 0 || a >= FW || b >= FH) continue;
+        const j = b * FW + a; if (!floorOK[j]) continue;
+        const hh = fh[j]; if (Math.abs(hh / 100 - g) > 1.5) continue;
+        const w = 1 / (1 + d2); cnt += w; sum += hh * w;
+      }
+      if (cnt >= 1.0) { fh[idx] = Math.round((sum / cnt) / 5) * 5; floorOK[idx] = 2; added++; }
+    }
+    if (!added) break;
+  }
+  // ceiling: first dense occupied run above standing height (bias compensates photogrammetry overhang speckles)
+  for (let i = 0; i < N; i++) {
+    if (fh[i] === SOLID) continue;
+    const fx = i % FW, fz = (i - fx) / FW;
+    if (fx >= NX || fz >= NZ) continue;
+    const o = vi(fx, fz, 0), fy = Math.round((fh[i] / 100 + YB - FY0) / FVY);
+    let c = SOLID, run = 0;
+    const top = Math.min(NY - 2, fy + 40);
+    for (let y = fy + 7; y <= top; y++) {
+      const occ = (CU[o + y] + CD[o + y] + CW[o + y] >= tu + td ? 1 : 0) || (CW[o + y] >= tw && CW[o + y + 1] >= tw ? 1 : 0);
+      if (occ) { run++; if (run >= ceilRun) { c = Math.min(1400, yCm(y - run + 1) + Math.round(ceilBias * 100)); break; } } else run = 0;
+    }
+    fc[i] = c;
   }
   prog('برخورد ریز', 0.97);
-  const bytes = encodeFine(clean, fc, FW, FH, FCS);
-  return { meta: { url: '', cs: FCS, w: FW, h: FH }, fh: clean, fc, bytes };
+  const bytes = encodeFine(fh, fc, FW, FH, FCS);
+  return { meta: { url: '', cs: FCS, w: FW, h: FH }, fh, fc, bytes };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

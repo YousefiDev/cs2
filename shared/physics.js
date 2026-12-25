@@ -46,7 +46,13 @@ function fineFoot(m, x, z, r, fn) {
   return false;
 }
 export function groundAt(m, x, z, r = PHYS.radius) {
-  if (m.fine) { let h = -1e9; fineFoot(m, x, z, r, (fh) => { if (fh !== SOLID && fh / 100 > h) h = fh / 100; }); return h; }
+  if (m.fine) {
+    const hs = [];
+    fineFoot(m, x, z, r, (fh) => { if (fh !== SOLID) hs.push(fh / 100); });
+    if (!hs.length) return -1e9;
+    hs.sort((a, b) => a - b);
+    return hs[Math.min(hs.length - 1, Math.floor(hs.length * 0.6))];
+  }
   let h = -1e9; for (const [a, b] of PTS) { const v = heightAt(m, x + a * r, z + b * r); if (v > h) h = v; } return h;
 }
 function ceilMin(m, x, z, r) {

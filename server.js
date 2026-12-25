@@ -26,7 +26,7 @@ const MESH_DIR = path.join(root, 'maps-mesh'); fs.mkdirSync(MESH_DIR, { recursiv
 app.use('/mapmesh', express.static(MESH_DIR, { maxAge: '1h' }));
 app.put('/api/maps/mesh/:id/:kind', (req, res) => {
   const key = req.get('x-admin-key') || req.query.key; if (!ADMIN_KEY || key !== ADMIN_KEY) return res.status(401).json({ error: 'کلید مدیر لازم است' });
-  const { id, kind } = req.params; if (!/^[a-z0-9_-]{2,32}$/.test(id) || !['json', 'bin'].includes(kind)) return res.status(400).json({ error: 'نام یا نوع فایل نامعتبر' });
+  const { id, kind } = req.params; if (!/^[a-z0-9_-]{2,32}$/.test(id) || !['json', 'bin', 'col'].includes(kind)) return res.status(400).json({ error: 'نام یا نوع فایل نامعتبر' });
   const MAX = 400 * 1024 * 1024, len = +req.get('content-length') || 0; if (len > MAX) return res.status(413).json({ error: 'فایل بزرگ‌تر از ۴۰۰ مگابایت' });
   const tmp = path.join(MESH_DIR, `.${id}.${kind}.part`), out = fs.createWriteStream(tmp); let got = 0, bad = false;
   req.on('data', (c) => { got += c.length; if (got > MAX && !bad) { bad = true; req.destroy(); out.destroy(); fs.rm(tmp, () => {}); } });

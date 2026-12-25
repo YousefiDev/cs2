@@ -1,6 +1,6 @@
 // Map editor: top-down painter + 3D preview (real engine) + walk test + validation + auto bot routes.
 import * as THREE from 'three';
-import { buildMap, MAT, MAT_NAMES, MAP_DEFS } from '/shared/maps.js';
+import { buildMap, MAT, MAT_NAMES, MAP_DEFS, loadFineCollision } from '/shared/maps.js';
 import { THEME_PRESETS, PROP_KINDS, BLOCK_KINDS, autoGameplay, validateMap } from '/shared/mapkit.js';
 import { stepMove, hasLOS } from '/shared/physics.js';
 import { buildNav } from '/shared/nav.js';
@@ -467,6 +467,7 @@ function schedule3d(now) { if (!R3 || $('stage').classList.contains('s2d')) retu
 function rebuild3d() {
   if (!m) return; if (world3) { world3.dispose(); world3 = null; } scene3 = new THREE.Scene(); resize3d();
   try { world3 = buildWorld(scene3, m, { quality: q3, low: q3 === 'low', stream: smart }); world3.setCollisionOverlay?.(colOverlay); } catch (e) { toast('خطا در ساخت ۳بعدی: ' + e.message, 6000); console.error(e); return; }
+  if (m.def.fine && !m.fine) { const url = m.def.fine.url; loadFineCollision(m.def).then((fine) => { if (fine && m.def.fine && m.def.fine.url === url) { m.fine = fine; world3?.refreshCollisionOverlay?.(); } }); }
   R3.toneMappingExposure = world3.exposure || 1.1; orbit.tx = m.W / 2; orbit.tz = m.H / 2; if (!loop3) { last3 = performance.now(); loop3 = requestAnimationFrame(frame3); } renderOpts3();
 }
 function renderOpts3() { const extra = $('opts3'); if (extra) extra.remove(); const d = document.createElement('span'); d.id = 'opts3'; d.style.cssText = 'display:inline-flex;gap:6px;margin-right:10px;align-items:center'; d.innerHTML = `<button id="bWalk" class="${mode3 === 'walk' ? 'on' : ''}">🎮 قدم‌زدن در مپ</button><label><input type="checkbox" id="cSmart" ${smart ? 'checked' : ''}> لود هوشمند (فقط روبرو)</label><label title="دیوارهای نامرئی (قرمز) و جعبه‌ها (زرد) را روی مدل نشان می‌دهد؛ برای پیداکردن جاهایی که ظاهرشان باز است ولی گیر می‌کنی"><input type="checkbox" id="cCol" ${colOverlay ? 'checked' : ''}> نمایش برخورد</label><select id="q3"><option ${q3 === 'high' ? 'selected' : ''} value="high">کیفیت بالا</option><option ${q3 === 'medium' ? 'selected' : ''} value="medium">متوسط</option><option ${q3 === 'low' ? 'selected' : ''} value="low">پایین</option></select>`; $('opts').appendChild(d); $('bWalk').onclick = () => (mode3 === 'walk' ? exitWalk() : enterWalk()); $('cSmart').onchange = (e) => { smart = e.target.checked; rebuild3d(); }; $('cCol').onchange = (e) => { colOverlay = e.target.checked; world3?.setCollisionOverlay?.(colOverlay); }; $('q3').onchange = (e) => { q3 = e.target.value; rebuild3d(); }; }

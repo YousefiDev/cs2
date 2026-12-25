@@ -1,7 +1,18 @@
 // Grid heightfield physics + raycasts shared by the client (local player) and the server (bots, validation, hits).
+// Mesh maps carry an additional 0.25 m fine collision grid (m.fine); when present it is authoritative for both
+// movement and bullets, while the 1 m grid stays for rendering / bot navigation / editor tools.
 import { WALL, WALL_TOP, PHYS, clamp } from './constants.js';
 
+const SOLID = 32767, OPEN = 1e9;
+const cmH = (h) => (h === SOLID ? WALL : h / 100);
+const cmC = (c) => (c === SOLID ? OPEN : c / 100);
 export function heightAt(m, x, z) {
+  const f = m.fine;
+  if (f) {
+    const fx = Math.floor(x / f.cs), fz = Math.floor(z / f.cs);
+    if (fx < 0 || fz < 0 || fx >= f.w || fz >= f.h) return WALL;
+    return cmH(f.fh[fz * f.w + fx]);
+  }
   const cx = Math.floor(x), cz = Math.floor(z);
   if (cx < 0 || cz < 0 || cx >= m.W || cz >= m.H) return WALL;
   const i = cz * m.W + cx, r = m.rampIdx[i];
@@ -9,13 +20,45 @@ export function heightAt(m, x, z) {
   return m.heights[i];
 }
 export function ceilAt(m, x, z) {
+  const f = m.fine;
+  if (f) {
+    const fx = Math.floor(x / f.cs), fz = Math.floor(z / f.cs);
+    if (fx < 0 || fz < 0 || fx >= f.w || fz >= f.h) return OPEN;
+    return cmC(f.fc[fz * f.w + fx]);
+  }
   const cx = Math.floor(x), cz = Math.floor(z);
   if (cx < 0 || cz < 0 || cx >= m.W || cz >= m.H) return -1e9;
   return m.ceil[cz * m.W + cx];
 }
 const PTS = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071]];
-export function groundAt(m, x, z, r = PHYS.radius) { let h = -1e9; for (const [a, b] of PTS) { const v = heightAt(m, x + a * r, z + b * r); if (v > h) h = v; } return h; }
-function ceilMin(m, x, z, r) { let c = 1e9; for (const [a, b] of PTS) { const v = ceilAt(m, x + a * r, z + b * r); if (v < c) c = v; } return c; }
+// Exact circle vs fine-grid cell overlap (far more reliable than 9 points for 0.25 m walls).
+function fineFoot(m, x, z, r, fn) {
+  const f = m.fine, cs = f.cs, k = Math.ceil(r / cs), r2 = r * r;
+  const cx = Math.floor(x / cs), cz = Math.floor(z / cs);
+  for (let dz = -k; dz <= k; dz++) for (let dx = -k; dx <= k; dx++) {
+    const fx = cx + dx, fz = cz + dz;
+    if (fx < 0 || fz < 0 || fx >= f.w || fz >= f.h) { if (fn(SOLID, SOLID)) return true; continue; }
+    const ax = fx * cs, az = fz * cs;
+    const qx = x < ax ? ax : x > ax + cs ? ax + cs : x, qz = z < az ? az : z > az + cs ? az + cs : z;
+    const ex = qx - x, ez = qz - z; if (ex * ex + ez * ez >= r2 - 1e-6) continue;
+    const i = fz * f.w + fx; if (fn(f.fh[i], f.fc[i])) return true;
+  }
+  return false;
+}
+export function groundAt(m, x, z, r = PHYS.radius) {
+  if (m.fine) {
+    const hs = [];
+    fineFoot(m, x, z, r, (fh) => { if (fh !== SOLID) hs.push(fh / 100); });
+    if (!hs.length) return -1e9;
+    hs.sort((a, b) => a - b);
+    return hs[Math.min(hs.length - 1, Math.floor(hs.length * 0.6))];
+  }
+  let h = -1e9; for (const [a, b] of PTS) { const v = heightAt(m, x + a * r, z + b * r); if (v > h) h = v; } return h;
+}
+function ceilMin(m, x, z, r) {
+  if (m.fine) { let c = 1e9; fineFoot(m, x, z, r, (fh, fc) => { const v = cmC(fc); if (v < c) c = v; }); return c; }
+  let c = 1e9; for (const [a, b] of PTS) { const v = ceilAt(m, x + a * r, z + b * r); if (v < c) c = v; } return c;
+}
 // Door leaves that stay in place (kind 'static') are solid for characters: circle vs thin box.
 function doorBlocks(m, x, z, feet, height, r) {
   const ds = m.doors; if (!ds) return false;
@@ -28,6 +71,11 @@ function doorBlocks(m, x, z, feet, height, r) {
 }
 export function canOccupy(m, x, z, feet, height, r = PHYS.radius) {
   if (doorBlocks(m, x, z, feet, height, r)) return false;
+  if (m.fine) return !fineFoot(m, x, z, r, (fh, fc) => {
+    if (fh === SOLID) return fc / 100 > feet + 0.12;              // wall column (up to its real top; low walls can be jumped over)
+    if (fh / 100 > feet + PHYS.step) return true;                 // step / crate too tall
+    return cmC(fc) < feet + height - 0.02;                        // head hits ceiling
+  });
   for (const [a, b] of PTS) {
     const px = x + a * r, pz = z + b * r;
     if (heightAt(m, px, pz) > feet + PHYS.step) return false;
@@ -37,7 +85,10 @@ export function canOccupy(m, x, z, feet, height, r = PHYS.radius) {
 }
 // Advance a character. s: {x,y,z,vx,vy,vz,onGround,crouch}; inp: {wx,wz (world wish dir), jump, crouch, walk, speed}
 // highest floor under the character's footprint if it stood at (x, z)
-function footTop(m, x, z, r = PHYS.radius) { let h = -1e9; for (const [a, b] of PTS) { const v = heightAt(m, x + a * r, z + b * r); if (v > h) h = v; } return h; }
+function footTop(m, x, z, r = PHYS.radius) {
+  if (m.fine) { let h = -1e9; fineFoot(m, x, z, r, (fh) => { if (fh !== SOLID && fh / 100 > h) h = fh / 100; }); return h; }
+  let h = -1e9; for (const [a, b] of PTS) { const v = heightAt(m, x + a * r, z + b * r); if (v > h) h = v; } return h;
+}
 // A blocked move only kills horizontal speed when the obstacle is out of reach. While jumping at a ledge the player keeps
 // their momentum, so they glide onto the top as soon as the feet clear it (previously speed was zeroed on first contact and
 // the player dropped back down in front of crates/containers).
@@ -62,7 +113,7 @@ export function stepMove(m, s, inp, dt) {
     const ws = Math.min(maxSpeed, PHYS.airCap), cur = s.vx * wx + s.vz * wz, add = ws - cur;
     if (add > 0) { const a = Math.min(add, PHYS.airAccel * maxSpeed * dt); s.vx += wx * a; s.vz += wz * a; }
   }
-  const dist = Math.hypot(s.vx, s.vz) * dt, n = Math.max(1, Math.ceil(dist / 0.2));
+  const dist = Math.hypot(s.vx, s.vz) * dt, n = Math.max(1, Math.ceil(dist / (m.fine ? 0.12 : 0.2)));
   for (let k = 0; k < n; k++) {
     const nx = s.x + (s.vx * dt) / n; if (canOccupy(m, nx, s.z, s.y, height)) s.x = nx; else if (!canClimb(m, s, nx, s.z)) s.vx = 0;
     const nz = s.z + (s.vz * dt) / n; if (canOccupy(m, s.x, nz, s.y, height)) s.z = nz; else if (!canClimb(m, s, s.x, nz)) s.vz = 0;
@@ -83,37 +134,49 @@ function cellTop(m, cx, cz) {
   const i = cz * m.W + cx, h = m.heights[i];
   return h >= WALL ? WALL_TOP : h;
 }
-// Ray vs the heightfield grid. Returns {t, n:[x,y,z]} where t = maxDist if nothing hit.
-// Ramp cells use the real sloped surface (the old code used the ramp's highest point for the whole cell, which
-// made bullets hit an invisible flat plane above ramps).
+// Ray vs the collision grid. Returns {t, n:[x,y,z]} where t = maxDist if nothing hit.
+// For mesh maps this walks the 0.25 m fine cells; for classic maps the 1 m grid with sloped ramps.
 function rayGrid(m, o, d, maxDist) {
-  let cx = Math.floor(o[0]), cz = Math.floor(o[2]);
+  const f = m.fine, cs = f ? f.cs : 1, GW = f ? f.w : m.W, GH = f ? f.h : m.H;
+  let cx = Math.floor(o[0] / cs), cz = Math.floor(o[2] / cs);
   const sx = d[0] > 0 ? 1 : -1, sz = d[2] > 0 ? 1 : -1;
-  const tdx = d[0] !== 0 ? Math.abs(1 / d[0]) : Infinity, tdz = d[2] !== 0 ? Math.abs(1 / d[2]) : Infinity;
-  let tmx = d[0] !== 0 ? ((cx + (d[0] > 0 ? 1 : 0)) - o[0]) / d[0] : Infinity;
-  let tmz = d[2] !== 0 ? ((cz + (d[2] > 0 ? 1 : 0)) - o[2]) / d[2] : Infinity;
+  const tdx = d[0] !== 0 ? Math.abs(cs / d[0]) : Infinity, tdz = d[2] !== 0 ? Math.abs(cs / d[2]) : Infinity;
+  let tmx = d[0] !== 0 ? ((cx + (d[0] > 0 ? 1 : 0)) * cs - o[0]) / d[0] : Infinity;
+  let tmz = d[2] !== 0 ? ((cz + (d[2] > 0 ? 1 : 0)) * cs - o[2]) / d[2] : Infinity;
   let t = 0, axis = -1;
   const side = () => (axis === 0 ? [-sx, 0, 0] : [0, 0, -sz]);
-  for (let it = 0; it < 512; it++) {
-    if (cx < 0 || cz < 0 || cx >= m.W || cz >= m.H) return { t, n: side() };
-    const i = cz * m.W + cx, tn = Math.min(tmx, tmz, maxDist), cl = m.ceil[i], ri = m.rampIdx[i];
+  for (let it = 0; it < (f ? 2600 : 512); it++) {
+    if (cx < 0 || cz < 0 || cx >= GW || cz >= GH) return { t, n: side() };
+    const i = cz * GW + cx, tn = Math.min(tmx, tmz, maxDist);
     const y0 = o[1] + d[1] * t, y1 = o[1] + d[1] * tn;
-    if (ri >= 0) {
-      const R = m.ramps[ri], ax = R.axis === 'x', c0 = ax ? R.x0 : R.z0, c1 = ax ? R.x1 : R.z1, k = (R.h1 - R.h0) / (c1 - c0);
-      const oc = ax ? o[0] : o[2], dc = ax ? d[0] : d[2];
-      const top0 = R.h0 + k * (clamp(oc + dc * t, c0, c1) - c0), top1 = R.h0 + k * (clamp(oc + dc * tn, c0, c1) - c0);
-      if (t > 0 && (y0 < top0 - 1e-4 || y0 > cl + 1e-4)) return { t, n: side() };                 // ran into the side of the ramp block
-      const f0 = y0 - top0, f1 = y1 - top1;
-      if (f1 < 0 && f0 >= -1e-4) {                                                                  // crosses the sloped surface inside this cell
-        const th = Math.min(tn, t + (f0 / (f0 - f1)) * (tn - t)), l = Math.hypot(k, 1);
-        return { t: Math.max(t, th), n: ax ? [-k / l, 1 / l, 0] : [0, 1 / l, -k / l] };
+    if (f) {
+      const fh = f.fh[i], fc = f.fc[i], cl = cmC(fc);
+      if (fh === SOLID) { if (t > 0 && y0 < cl - 1e-4) return { t, n: side() }; }
+      else {
+        const top = cmH(fh);
+        if (t > 0 && (y0 < top - 1e-4 || y0 > cl + 1e-4)) return { t, n: side() };
+        if (y1 < top && d[1] < 0) { const th = (top - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, 1, 0] }; }
       }
+      if (y1 > cl && d[1] > 0) { const th = (cl - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, -1, 0] }; }
     } else {
-      const top = cellTop(m, cx, cz);
-      if (t > 0 && (y0 < top - 1e-4 || y0 > cl + 1e-4)) return { t, n: side() };
-      if (y1 < top && d[1] < 0) { const th = (top - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, 1, 0] }; }
+      const cl = m.ceil[i], ri = m.rampIdx[i];
+      if (ri >= 0) {
+        const R = m.ramps[ri], ax = R.axis === 'x', c0 = ax ? R.x0 : R.z0, c1 = ax ? R.x1 : R.z1, k = (R.h1 - R.h0) / (c1 - c0);
+        const oc = ax ? o[0] : o[2], dc = ax ? d[0] : d[2];
+        const top0 = R.h0 + k * (clamp(oc + dc * t, c0, c1) - c0), top1 = R.h0 + k * (clamp(oc + dc * tn, c0, c1) - c0);
+        if (t > 0 && (y0 < top0 - 1e-4 || y0 > cl + 1e-4)) return { t, n: side() };                 // ran into the side of the ramp block
+        const f0 = y0 - top0, f1 = y1 - top1;
+        if (f1 < 0 && f0 >= -1e-4) {                                                                  // crosses the sloped surface inside this cell
+          const th = Math.min(tn, t + (f0 / (f0 - f1)) * (tn - t)), l = Math.hypot(k, 1);
+          return { t: Math.max(t, th), n: ax ? [-k / l, 1 / l, 0] : [0, 1 / l, -k / l] };
+        }
+      } else {
+        const top = cellTop(m, cx, cz);
+        if (t > 0 && (y0 < top - 1e-4 || y0 > cl + 1e-4)) return { t, n: side() };
+        if (y1 < top && d[1] < 0) { const th = (top - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, 1, 0] }; }
+      }
+      if (y1 > cl && d[1] > 0) { const th = (cl - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, -1, 0] }; }
     }
-    if (y1 > cl && d[1] > 0) { const th = (cl - o[1]) / d[1]; if (th >= t - 1e-6) return { t: Math.max(t, th), n: [0, -1, 0] }; }
     if (tn >= maxDist) return { t: maxDist, n: null };
     if (tmx < tmz) { t = tmx; tmx += tdx; cx += sx; axis = 0; } else { t = tmz; tmz += tdz; cz += sz; axis = 2; }
   }
@@ -146,6 +209,12 @@ export function rayWorld(m, o, d, maxDist) {
 // Max thickness (m) of solid a bullet can punch through; scales with the weapon's `pen`.
 export const penDist = (pen) => 0.35 + (pen || 0);   // AK 1.1 m, M4 1.05 m, Glock 0.8 m, AWP 1.3 m: a 1 m crate / 1-cell wall can be shot through, thick walls cannot
 function solidPoint(m, x, y, z) {
+  if (m.fine) {
+    const f = m.fine, fx = Math.floor(x / f.cs), fz = Math.floor(z / f.cs);
+    if (fx < 0 || fz < 0 || fx >= f.w || fz >= f.h) return true;
+    const i = fz * f.w + fx, fh = f.fh[i], fc = cmC(f.fc[i]);
+    return fh === SOLID ? y < fc : (y < cmH(fh) - 1e-4 || y > fc + 1e-4);
+  }
   if (x < 0 || z < 0 || x >= m.W || z >= m.H) return true;
   return y < heightAt(m, x, z) - 1e-4 || y > ceilAt(m, x, z) + 1e-4;
 }

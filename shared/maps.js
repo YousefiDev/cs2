@@ -302,6 +302,16 @@ export function getFineCollision(def) {
   return null;
 }
 
+// Browser / Cloudflare: fine grids are separate static assets, loaded after the map definition.
+export async function loadFineCollision(def) {
+  const f = def && def.fine; if (!f || !f.url || getFineCollision(def)) return null;
+  if (typeof fetch !== 'function' || !/^\/mapmesh\/[a-z0-9_.-]+\.col$/i.test(f.url)) return null;
+  try {
+    const r = await fetch(f.url); if (!r.ok) return null;
+    return attachFineCollision(f.url, new Uint8Array(await r.arrayBuffer()));
+  } catch (e) { console.warn('fine collision load failed:', f.url, e); return null; }
+}
+
 export function buildMap(def) {
   normalizeDef(def);
   const S = def.scale || 1, [W, H] = def.size, N = W * H;

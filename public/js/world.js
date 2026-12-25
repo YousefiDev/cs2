@@ -342,17 +342,35 @@ export function buildWorld(scene, m, opts = {}) {
   }
 
   // ---------- collision overlay (map editor): what players actually collide with, drawn over the visuals ----------
-  let colGroup = null;
+  let colGroup = null, colOverlayOn = false;
   function setCollisionOverlay(on) {
+    colOverlayOn = !!on;
     if (colGroup) { root.remove(colGroup); colGroup.traverse((o) => o.geometry?.dispose?.()); colGroup = null; }
     if (!on) return; colGroup = new THREE.Group(); colGroup.name = 'collision-overlay';
-    const isWall = (x, z) => x < 0 || z < 0 || x >= W || z >= H || m.heights[z * W + x] >= WALL, P = [];
-    for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
-      const i = z * W + x; if (isWall(x, z)) continue; const f = m.floor[i], t = f + 2.4;   // a red curtain on every edge between walkable space and a wall
-      if (isWall(x - 1, z)) P.push(x, f, z, x, f, z + 1, x, t, z + 1, x, f, z, x, t, z + 1, x, t, z);
-      if (isWall(x + 1, z)) P.push(x + 1, f, z, x + 1, t, z + 1, x + 1, f, z + 1, x + 1, f, z, x + 1, t, z, x + 1, t, z + 1);
-      if (isWall(x, z - 1)) P.push(x, f, z, x + 1, t, z, x + 1, f, z, x, f, z, x, t, z, x + 1, t, z);
-      if (isWall(x, z + 1)) P.push(x, f, z + 1, x + 1, f, z + 1, x + 1, t, z + 1, x, f, z + 1, x + 1, t, z + 1, x, t, z + 1);
+    const P = [];
+    if (m.fine) {
+      // 0.25 m fine grid (authoritative for movement & bullets): a red curtain on every solid wall edge
+      const f = m.fine, cs = f.cs, SOLID = 32767, FW = f.w, FH = f.h;
+      const isWall = (x, z) => x < 0 || z < 0 || x >= FW || z >= FH || f.fh[z * FW + x] === SOLID;
+      const floorY = (x, z) => (x < 0 || z < 0 || x >= FW || z >= FH) ? 0 : (f.fh[z * FW + x] === SOLID ? 4 : f.fh[z * FW + x] / 100);
+      for (let z = 0; z < FH; z++) for (let x = 0; x < FW; x++) {
+        const i = z * FW + x; if (f.fh[i] !== SOLID) continue;
+        const x0 = x * cs, z0 = z * cs, x1 = x0 + cs, z1 = z0 + cs;
+        const top = Math.min(f.fc[i] === SOLID ? 10 : f.fc[i] / 100, 10);
+        if (!isWall(x - 1, z)) { const b = floorY(x - 1, z), t = Math.min(top, b + 2.4); P.push(x0, b, z0, x0, b, z1, x0, t, z1, x0, b, z0, x0, t, z1, x0, t, z0); }
+        if (!isWall(x + 1, z)) { const b = floorY(x + 1, z), t = Math.min(top, b + 2.4); P.push(x1, b, z0, x1, t, z1, x1, b, z1, x1, b, z0, x1, t, z0, x1, t, z1); }
+        if (!isWall(x, z - 1)) { const b = floorY(x, z - 1), t = Math.min(top, b + 2.4); P.push(x0, b, z0, x1, t, z0, x1, b, z0, x0, b, z0, x0, t, z0, x1, t, z0); }
+        if (!isWall(x, z + 1)) { const b = floorY(x, z + 1), t = Math.min(top, b + 2.4); P.push(x0, b, z1, x1, b, z1, x1, t, z1, x0, b, z1, x1, t, z1, x0, t, z1); }
+      }
+    } else {
+      const isWall = (x, z) => x < 0 || z < 0 || x >= W || z >= H || m.heights[z * W + x] >= WALL;
+      for (let z = 0; z < H; z++) for (let x = 0; x < W; x++) {
+        const i = z * W + x; if (isWall(x, z)) continue; const f = m.floor[i], t = f + 2.4;   // a red curtain on every edge between walkable space and a wall
+        if (isWall(x - 1, z)) P.push(x, f, z, x, f, z + 1, x, t, z + 1, x, f, z, x, t, z + 1, x, t, z);
+        if (isWall(x + 1, z)) P.push(x + 1, f, z, x + 1, t, z + 1, x + 1, f, z + 1, x + 1, f, z, x + 1, t, z, x + 1, t, z + 1);
+        if (isWall(x, z - 1)) P.push(x, f, z, x + 1, t, z, x + 1, f, z, x, f, z, x, t, z, x + 1, t, z);
+        if (isWall(x, z + 1)) P.push(x, f, z + 1, x + 1, f, z + 1, x + 1, t, z + 1, x, f, z + 1, x + 1, t, z + 1, x, t, z + 1);
+      }
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
     const wm = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false })); wm.renderOrder = 5; colGroup.add(wm);
@@ -361,6 +379,7 @@ export function buildWorld(scene, m, opts = {}) {
     const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(L, 3)); const ls = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xffe14a, depthWrite: false })); ls.renderOrder = 6; colGroup.add(ls);
     colGroup.frustumCulled = false; wm.frustumCulled = false; ls.frustumCulled = false; root.add(colGroup);
   }
+  function refreshCollisionOverlay() { if (colOverlayOn) setCollisionOverlay(true); }
   // ---------- per-frame streaming ----------
   if (meshDef) startMesh(quality);
   const stat = { chunks: chunks.length, built: 0, visible: 0, tris: 0, builds: 0, frees: 0 };
@@ -426,5 +445,5 @@ export function buildWorld(scene, m, opts = {}) {
     meshView?.dispose(); scene.remove(root); root.traverse((o) => { o.geometry?.dispose?.(); }); for (const M of Object.values(mats)) M.dispose?.(); for (const tx of texList) tx.dispose?.();
   }
   const stats = () => ({ ...stat, lamps: Math.min(Q.lamps, lampList.length) });
-  return { root, mats, sun, sky, update, setQuality, warm, buildAll, dispose, stats, chunks, exposure: th.exposure, theme: th, setCollisionOverlay, get meshView() { return meshView; } };
+  return { root, mats, sun, sky, update, setQuality, warm, buildAll, dispose, stats, chunks, exposure: th.exposure, theme: th, setCollisionOverlay, refreshCollisionOverlay, get meshView() { return meshView; } };
 }
