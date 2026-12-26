@@ -5,7 +5,7 @@ import { WALL } from '/shared/constants.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-export const MAP_TAGS = { dust2: 'کلاسیک', mirage: 'کاخ و کانکتور', inferno: 'بنانا', warehouse: 'انبار', bazaar: 'بازار', arena: 'آرنا' };
+export const MAP_TAGS = { dust2: 'کلاسیک', mirage: 'شهر مراکشی', inferno: 'دهکده ایتالیایی', harbor: 'بندر و کانتینر', alpine: 'روستای برفی', warehouse: 'انبار', bazaar: 'بازار', arena: 'آرنا' };
 export const mapLabel = (id) => (MAP_LIST.find((m) => m.id === id) || {}).name || String(id || '');
 
 const thumbs = new Map();

@@ -44,7 +44,7 @@ export function initLobbyMenu({ renderer, getQuality }) {
     cards.innerHTML = `
       <button class="cm-card" data-act="practice"><div class="art" ${art(m)}></div><span class="tag">OFFLINE</span><div class="txt"><b>Practice vs Bots</b><small>تمرین روی ${esc(mapLabel(m))} · ${esc(MAP_TAGS[m] || '')}</small></div></button>
       <button class="cm-card" data-act="servers"><div class="art" ${art(other)}></div><span class="tag live">LIVE</span><div class="txt"><b>Community Servers</b><small>${count ? 'سرور آنلاین: ' + esc(count) : 'ورود به سرورهای آنلاین'}</small></div></button>
-      <button class="cm-card maps" data-act="practice"><div class="grid">${MAP_LIST.slice(0, 6).map((x) => `<i ${art(x.id)} title="${esc(x.name)}"></i>`).join('')}</div><div class="txt"><b>Map Pool</b><small>${MAP_LIST.length} نقشه</small></div></button>
+      <button class="cm-card maps" data-act="practice"><div class="grid">${MAP_LIST.slice(0, 8).map((x) => `<i ${art(x.id)} title="${esc(x.name)}"></i>`).join('')}</div><div class="txt"><b>Map Pool</b><small>${MAP_LIST.length} نقشه</small></div></button>
       <button class="cm-card trophy" data-act="stats"><div class="art"></div><span class="tag">TOP</span><div class="txt"><b>Leaderboards</b><small>آمار، رنک و برترین‌ها</small></div></button>`;
     cards.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.act)));
   }

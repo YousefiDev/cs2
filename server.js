@@ -78,6 +78,8 @@ if (process.env.DEFAULT_SERVERS !== '0') {
     { title: 'Dust II · Public', map: 'dust2', bots: 'fill', difficulty: 'normal', max: 10 },
     { title: 'Mirage · Public', map: 'mirage', bots: 'fill', difficulty: 'normal', max: 10 },
     { title: 'Inferno · Public', map: 'inferno', bots: 'fill', difficulty: 'normal', max: 10 },
+    { title: 'Harbor · Public', map: 'harbor', bots: 'fill', difficulty: 'normal', max: 10 },
+    { title: 'Alpine · Public', map: 'alpine', bots: 'fill', difficulty: 'normal', max: 10 },
   ]);
   if (made) console.log(`  Created ${made} default public servers (disable with DEFAULT_SERVERS=0)`);
 }

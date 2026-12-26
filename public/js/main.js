@@ -43,7 +43,7 @@ const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: settings.quality !== 'low', powerPreference: 'high-performance', preserveDrawingBuffer: false });
 let Q = settings.quality; renderer.setPixelRatio(Math.min(devicePixelRatio, Q === 'high' ? (touch ? 1.5 : 2) : Q === 'medium' ? 1.25 : 1));
 renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = Q === 'low' ? 1.0 : 1.1;
-renderer.shadowMap.enabled = Q !== 'low'; renderer.shadowMap.type = Q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap; renderer.autoClear = false;
+renderer.shadowMap.enabled = Q !== 'low'; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.autoClear = false;
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#9aa9b8'); scene.fog = new THREE.Fog('#9aa9b8', 110, 650); const camera = new THREE.PerspectiveCamera(settings.fov, innerWidth / innerHeight, 0.05, 1500); camera.rotation.order = 'YXZ';
 const vmScene = new THREE.Scene(), vmCamera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.01, 10);
 vmScene.add(new THREE.HemisphereLight('#e9f1ff', '#8a6a44', 1.7)); const vmSun = new THREE.DirectionalLight('#fff3dc', 2.8); vmSun.position.set(-1, 2, 1); vmSun.castShadow = Q === 'high'; vmSun.shadow.mapSize.set(1024,1024); vmSun.shadow.camera.near=0.1; vmSun.shadow.camera.far=20; vmScene.add(vmSun);
@@ -62,7 +62,7 @@ function loadMap(id, force = false) {
   return m;
 }
 let game = null;
-const map = loadMap(['dust2', 'mirage', 'inferno', 'warehouse', 'bazaar', 'arena'].includes(settings.map) ? settings.map : 'dust2');
+const map = loadMap(MAP_DEFS[settings.map] ? settings.map : 'dust2');
 const sound = new Sound(); sound.setVolume(settings.vol);
 const hud = new HUD();
 // Voice chat: mic -> server -> teammates. nameOf() lets it find the speaker's name / account ID from the roster.

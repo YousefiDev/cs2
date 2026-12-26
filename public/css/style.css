@@ -927,7 +927,7 @@ input[type=range]{accent-color:var(--dust)} input[type=checkbox],input[type=radi
 .cm-card .txt b{font:900 14px var(--f-head);letter-spacing:.07em;text-transform:uppercase;color:var(--sand);direction:ltr;text-align:right}.cm-card .txt small{font:500 12px var(--f-fa);color:var(--sand-dim)}
 .cm-card .tag{position:absolute;z-index:2;top:8px;left:8px;padding:2px 8px;border-radius:2px;background:var(--dust);color:var(--ink);font:900 10px var(--f-head);letter-spacing:.18em}
 .cm-card .tag.live{background:rgba(238,77,77,.9);color:#fff}.cm-card .tag.live::before{content:"";display:inline-block;width:6px;height:6px;margin-right:5px;border-radius:50%;background:#fff;animation:pz-pulse 1.6s infinite}
-.cm-card.maps .grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:2px;padding:2px 2px 36px}.cm-card.maps .grid i{background:center/cover #1a1511;filter:brightness(.75);border-radius:2px}
+.cm-card.maps .grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(2,1fr);gap:2px;padding:2px 2px 36px}.cm-card.maps .grid i{background:center/cover #1a1511;filter:brightness(.75);border-radius:2px}
 .cm-card.trophy .art{background:radial-gradient(circle at 72% 30%,rgba(245,196,81,.5),transparent 55%),linear-gradient(135deg,#3b2a12,#14100a);filter:none}
 /* centre */
 .cm-main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:0 clamp(6px,1.2vw,16px)}

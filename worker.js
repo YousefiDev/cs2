@@ -9,6 +9,8 @@ const DEFAULT_SERVERS = [
   { title: 'Dust II · Public', map: 'dust2', bots: 'fill', difficulty: 'normal', max: 10 },
   { title: 'Mirage · Public', map: 'mirage', bots: 'fill', difficulty: 'normal', max: 10 },
   { title: 'Inferno · Public', map: 'inferno', bots: 'fill', difficulty: 'normal', max: 10 },
+  { title: 'Harbor · Public', map: 'harbor', bots: 'fill', difficulty: 'normal', max: 10 },
+  { title: 'Alpine · Public', map: 'alpine', bots: 'fill', difficulty: 'normal', max: 10 },
   { title: 'Dust II · Deathmatch', map: 'dust2', mode: 'dm', bots: 'fill', difficulty: 'normal', max: 10 },
 ];
 

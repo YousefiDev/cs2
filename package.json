@@ -10,7 +10,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "cf:login": "wrangler login",
-    "sync": "cp shared/*.js public/shared/",
+    "sync": "node tools/sync.mjs",
     "mapcheck": "node tools/mapcheck.mjs"
   },
   "dependencies": {

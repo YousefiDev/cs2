@@ -15,9 +15,9 @@ import { emitProp, emitBlock } from './props.js';
 
 const CH = 16;
 const QCFG = {
-  high: { near: 30, bpf: 3, keep: 4, maxBuilt: 240, lamps: 6, windows: true, view: 1, aniso: 16 },
-  medium: { near: 22, bpf: 2, keep: 3, maxBuilt: 120, lamps: 3, windows: true, view: 0.8, aniso: 8 },
-  low: { near: 15, bpf: 1, keep: 2, maxBuilt: 60, lamps: 0, windows: false, view: 0.55, aniso: 2 },
+  high: { near: 32, bpf: 3, keep: 5, maxBuilt: 260, lamps: 6, windows: true, detail: true, view: 1, aniso: 16 },
+  medium: { near: 24, bpf: 2, keep: 4, maxBuilt: 140, lamps: 3, windows: true, detail: true, view: 0.85, aniso: 8 },
+  low: { near: 15, bpf: 1, keep: 2, maxBuilt: 60, lamps: 0, windows: false, detail: false, view: 0.55, aniso: 2 },
 };
 const WALL_KEY = { blocks: 'blocks', plaster: 'plaster', brick: 'brick', concrete: 'concretew', metal: 'metalw' };
 const FLOOR_KEY = { [MAT.SAND]: 'sand', [MAT.TILE]: 'tile', [MAT.TUNNEL]: 'tunnel', [MAT.PLANK]: 'plank', [MAT.DARK]: 'dark', [MAT.COBBLE]: 'cobble', [MAT.CRATE]: 'sand', [MAT.GRASS]: 'grass', [MAT.CONCRETE]: 'concrete', [MAT.METAL]: 'metalf', [MAT.SNOW]: 'snow', [MAT.ASPHALT]: 'asphalt' };
@@ -35,6 +35,44 @@ function greedy(x0, z0, x1, z1, keyAt, emit) {
     emit(x, z, w, h, k);
   }
 }
+// A ramp is drawn as real treads and risers (collision stays a smooth slope), so stairs read as stairs.
+function emitStairs(g, R, r, mk, roof) {
+  const alongX = r.axis === 'x', s0 = alongX ? r.x0 : r.z0, s1 = alongX ? r.x1 : r.z1;
+  const span = s1 - s0, dh = r.h1 - r.h0; if (span < 0.1) return;
+  const n = Math.max(2, Math.min(28, Math.round(Math.max(Math.abs(dh) / 0.17, span / 0.52))));
+  const step = span / n, hAt = (s) => r.h0 + dh * (s - s0) / span;
+  const [cx0, cz0, cx1, cz1] = R;
+  for (let i = 0; i < n; i++) {
+    const a = s0 + i * step, b = a + step, h = hAt((a + b) / 2);
+    const ax = alongX ? Math.max(a, cx0) : Math.max(r.x0, cx0), bx = alongX ? Math.min(b, cx1) : Math.min(r.x1, cx1);
+    const az = alongX ? Math.max(r.z0, cz0) : Math.max(a, cz0), bz = alongX ? Math.min(r.z1, cz1) : Math.min(b, cz1);
+    if (ax >= bx || az >= bz) continue;
+    g.floor(ax, az, bx, bz, h, h, h, h, 3, roof * (0.96 + (i % 2) * 0.05));
+    if (i > 0) { // riser between this tread and the previous one
+      const hp = hAt(a - step / 2), lo = Math.min(hp, h), hi = Math.max(hp, h);
+      if (hi - lo < 0.02) continue;
+      const nrm = alongX ? (h > hp ? [-1, 0, 0] : [1, 0, 0]) : (h > hp ? [0, 0, -1] : [0, 0, 1]);
+      if (alongX) g.wall(a, az, a, bz, nrm, lo, lo, hi, hi, 3, roof * 0.72, roof * 0.82);
+      else g.wall(ax, a, bx, a, nrm, lo, lo, hi, hi, 3, roof * 0.72, roof * 0.82);
+    }
+  }
+}
+
+// Decorative curved arch rib under a flat covered passage lintel: turns rectangular tunnels into arches.
+function emitArch(g, alongX, a, b, plane, ceil, nrm, col) {
+  const N = Math.max(6, Math.min(10, Math.round((b - a) * 1.2))), rise = Math.min(1.3, (b - a) * 0.22);
+  const top = ceil - 0.04, curve = (t) => top - rise * (1 - Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 2)));
+  const p = (s) => (alongX ? [s, plane] : [plane, s]);
+  for (let i = 0; i < N; i++) {
+    const t0 = i / N, t1 = (i + 1) / N, s0 = a + (b - a) * t0, s1 = a + (b - a) * t1;
+    const A = p(s0), B = p(s1), y0 = curve(t0), y1 = curve(t1);
+    const tint = (i === (N >> 1) ? 1.12 : 0.94 + (i % 2) * 0.06);
+    g.wall(A[0], A[1], B[0], B[1], nrm, y0, y1, top, top, 1, mulRGB(col, tint * 0.92), mulRGB(col, tint));
+    // narrow moulded rim just below the arch curve
+    g.wall(A[0], A[1], B[0], B[1], nrm, y0 - 0.11, y1 - 0.11, y0, y1, 1, mulRGB(col, 0.78), mulRGB(col, 1.04));
+  }
+}
+
 // box clipped to a chunk range; side faces are only drawn where they lie on the box's true outline
 function clippedBox(g, R, x0, y0, z0, x1, y1, z1, tile, c, bottom) {
   const a = Math.max(x0, R[0]), b = Math.min(x1, R[2]), cz0 = Math.max(z0, R[1]), cz1 = Math.min(z1, R[3]); if (a >= b || cz0 >= cz1) return;
@@ -72,21 +110,31 @@ export function buildWorld(scene, m, opts = {}) {
     crate: () => [TX.crate(31), 0.78, 0.62], cont: () => [TX.surface('metal', '#ffffff', 14), 0.55, 0.4],
   };
   const mats = {}, texList = [];
+  const metal = (key) => key === 'cont' || key === 'metalw' || key === 'metalf' ? (key === 'metalf' ? 0.5 : 0.38) : 0;
   const mat = (key) => {
     if (mats[key]) return mats[key];
     let M;
-    if (PBR[key]) { const [map, rough, str] = PBR[key](); map.anisotropy = Q.aniso; texList.push(map); const nm = quality === 'low' ? null : TX.normalFrom(map, str); if (nm) texList.push(nm); M = new THREE.MeshStandardMaterial({ map, normalMap: nm, normalScale: new THREE.Vector2(0.42, 0.42), roughness: rough, metalness: key === 'cont' || key === 'metalw' ? 0.25 : 0, vertexColors: true }); }
-    else if (key === 'solid') M = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, flatShading: false });
+    if (PBR[key]) {
+      const [map, rough, str] = PBR[key](); map.anisotropy = Q.aniso; texList.push(map);
+      const nm = quality === 'low' ? null : TX.normalFrom(map, str); if (nm) texList.push(nm);
+      const rm = quality === 'low' ? null : TX.roughnessFrom(map, rough, 0.24); if (rm) texList.push(rm);
+      M = new THREE.MeshStandardMaterial({
+        map, normalMap: nm, normalScale: new THREE.Vector2(quality === 'high' ? 0.5 : 0.28, quality === 'high' ? 0.5 : 0.28),
+        roughnessMap: rm, roughness: rm ? 1 : rough, metalness: metal(key), envMapIntensity: isNight ? 0.35 : 0.65, vertexColors: true,
+      });
+    }
+    else if (key === 'solid') M = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, envMapIntensity: 0.4, flatShading: false });
     else if (key === 'beam') M = new THREE.MeshStandardMaterial({ color: '#5a3d22', roughness: 0.82, vertexColors: true });
-    else if (key === 'glass') M = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.4, polygonOffset: true, polygonOffsetFactor: -1 });
+    else if (key === 'glass') M = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.12, metalness: 0.55, envMapIntensity: 1.5, polygonOffset: true, polygonOffsetFactor: -1 });
     else if (key === 'lit') M = new THREE.MeshBasicMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1 });
     else if (key === 'bulb') M = new THREE.MeshBasicMaterial({ vertexColors: true });
     else if (key === 'decal') M = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     else if (key === 'contact') { const t = TX.radial('rgba(25,18,10,0.42)', 'rgba(25,18,10,0)'); texList.push(t); M = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, opacity: 0.75, vertexColors: true }); }
+    else if (key === 'ao') { const t = TX.aoStrip(); texList.push(t); M = new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, opacity: 0.85, side: THREE.DoubleSide }); }
     else M = mat('blocks');
     mats[key] = M; return M;
   };
-  const NO_SHADOW = new Set(['contact', 'glass', 'lit', 'bulb', 'decal']);
+  const NO_SHADOW = new Set(['contact', 'ao', 'glass', 'lit', 'bulb', 'decal']);
 
   // ---------- spatial buckets (built once; chunk builds are then O(local)) ----------
   const CX = Math.ceil(W / CH), CZ = Math.ceil(H / CH);
@@ -133,13 +181,31 @@ export function buildWorld(scene, m, opts = {}) {
     const runs = new Map();
     for (const f of faces) { const horiz = DIRS[f.di][1] !== 0, line = horiz ? f.z : f.x, pos = horiz ? f.x : f.z, key = f.di + '|' + line + '|' + f.hc + '|' + f.nf; let r = runs.get(key); if (!r) runs.set(key, r = { f, list: [] }); r.list.push(pos); }
     const S = G('solid'), cornice = mulRGB(trimRGB, 1.0), skirt = mulRGB(trimRGB, 0.72);
+    const AO = Q.detail ? G('ao') : null;
     for (const r of runs.values()) {
       r.list.sort((a, b) => a - b); const f = r.f, [dx, dz] = DIRS[f.di];
       let s = r.list[0], prev = s; const flush = (a, b) => { // cells a..b (inclusive) contiguous
         const off = 0.12, plane = dz !== 0 ? (dz === 1 ? f.z + 1 : f.z) : (dx === 1 ? f.x + 1 : f.x);
         const box = (yb, yt, o, c) => { if (dz !== 0) S.box(a, yb, dz === 1 ? plane : plane - o, b + 1, yt, dz === 1 ? plane + o : plane, 1, c, false); else S.box(dx === 1 ? plane : plane - o, yb, a, dx === 1 ? plane + o : plane, yt, b + 1, 1, c, false); };
         box(f.hc - 0.34, f.hc + 0.02, off, cornice);
-        if (f.nf !== null && f.hc - f.nf > 3) box(f.nf - 0.2, f.nf + 0.38, 0.07, skirt);
+        if (f.nf !== null && f.hc - f.nf > 3) {
+          box(f.nf - 0.2, f.nf + 0.38, 0.07, skirt);
+          // vertical pilasters break long flat facades into architectural bays
+          if (Q.detail && b - a >= 4) for (let p = a + 3; p < b - 1; p += 6) {
+            if (hsh(p, f.z + f.x, 19) > 0.72) continue;
+            const c = mulRGB(trimRGB, 0.86 + hsh(p, f.x, 3) * 0.16);
+            if (dz !== 0) S.box(p - 0.2, f.nf + 0.35, dz === 1 ? plane : plane - 0.16, p + 0.2, f.hc - 0.34, dz === 1 ? plane + 0.16 : plane, 1, c, false);
+            else S.box(dx === 1 ? plane : plane - 0.16, f.nf + 0.35, p - 0.2, dx === 1 ? plane + 0.16 : plane, f.hc - 0.34, p + 0.2, 1, c, false);
+          }
+          // baked contact AO: dark right at the wall base, fading over 0.65 m onto the floor
+          if (AO) {
+            const y = f.nf + 0.014, w = 0.65;
+            const A = dz !== 0 ? [a, plane - (dz === 1 ? 0.02 : -0.02)] : [plane - (dx === 1 ? 0.02 : -0.02), a];
+            const B = dz !== 0 ? [b + 1, plane - (dz === 1 ? 0.02 : -0.02)] : [plane - (dx === 1 ? 0.02 : -0.02), b + 1];
+            if (dz !== 0) AO.quad([A[0], y, A[1]], [B[0], y, B[1]], [B[0], y, B[1] + dz * w], [A[0], y, A[1] + dz * w], [0, 1, 0], [[0, 0], [0, 0], [1, 0], [1, 0]], 1);
+            else AO.quad([A[0], y, A[1]], [B[0], y, B[1]], [B[0] + dx * w, y, B[1]], [A[0] + dx * w, y, A[1]], [0, 1, 0], [[0, 0], [0, 0], [1, 0], [1, 0]], 1);
+          }
+        }
       };
       for (let k = 1; k < r.list.length; k++) { if (r.list[k] !== prev + 1) { flush(s, prev); s = r.list[k]; } prev = r.list[k]; } flush(s, prev);
     }
@@ -162,9 +228,11 @@ export function buildWorld(scene, m, opts = {}) {
     greedy(x0, z0, x1, z1, (x, z) => { const i = z * W + x; if (isWall(x, z) || m.rampIdx[i] >= 0) return null; return m.floor[i] + ':' + (FLOOR_KEY[m.mat[i]] || 'sand') + ':' + (m.ceil[i] < 1e8 ? 1 : 0); },
       (x, z, w, h, k) => { const [y, mk, roof] = k.split(':'); const v = +y; G(mk).floor(x, z, x + w, z + h, v, v, v, v, mk === 'tile' || mk === 'tunnel' ? 3 : 4, roof === '1' ? 0.62 : 1); });
     for (const r of ch.c.ramps) {
+      const i = r.z0 * W + r.x0, mk = FLOOR_KEY[m.mat[i]] || 'sand', roof = m.ceil[i] < 1e8 ? 0.62 : 1;
+      const span = r.axis === 'x' ? r.x1 - r.x0 : r.z1 - r.z0;
+      if (Q.detail && Math.abs(r.h1 - r.h0) / (span || 1) >= 0.17) { emitStairs(G(mk), R, r, mk, roof); continue; }
       const hx = (x, z) => (r.axis === 'x' ? r.h0 + (r.h1 - r.h0) * (x - r.x0) / (r.x1 - r.x0) : r.h0 + (r.h1 - r.h0) * (z - r.z0) / (r.z1 - r.z0));
       const ax = Math.max(r.x0, x0), bx = Math.min(r.x1, x1), az = Math.max(r.z0, z0), bz = Math.min(r.z1, z1); if (ax >= bx || az >= bz) continue;
-      const i = r.z0 * W + r.x0, mk = FLOOR_KEY[m.mat[i]] || 'sand', roof = m.ceil[i] < 1e8 ? 0.62 : 1;
       G(mk).floor(ax, az, bx, bz, hx(ax, az), hx(bx, az), hx(bx, bz), hx(ax, bz), 3, roof);
     }
     // step faces between floor levels
@@ -187,8 +255,18 @@ export function buildWorld(scene, m, opts = {}) {
       const a = Math.max(rx0, x0), b = Math.min(rx1, x1), cz0 = Math.max(rz0, z0), cz1 = Math.min(rz1, z1);
       if (a < b && cz0 < cz1) g.floor(a, cz0, b, cz1, c, c, c, c, 4, 0.5, true);
       const beam = G('beam'), bc = hexRGB('#6b4a2c');
-      if ((rx1 - rx0) > (rz1 - rz0)) { for (let x = rx0 + 1.5; x < rx1 - 0.5; x += 3) if (x >= x0 && x < x1) beam.box(x - 0.15, c - 0.32, cz0, x + 0.15, c, cz1, 1, bc, false); }
+      const alongX = (rx1 - rx0) > (rz1 - rz0);
+      if (alongX) { for (let x = rx0 + 1.5; x < rx1 - 0.5; x += 3) if (x >= x0 && x < x1) beam.box(x - 0.15, c - 0.32, cz0, x + 0.15, c, cz1, 1, bc, false); }
       else for (let z = rz0 + 1.5; z < rz1 - 0.5; z += 3) if (z >= z0 && z < z1) beam.box(a, c - 0.32, z - 0.15, b, c, z + 0.15, 1, bc, false);
+      // curved masonry arch ribs on the open ends of covered passages
+      if (Q.detail && c > 2.5 && (rx1 - rx0) >= 3 && (rz1 - rz0) >= 3) {
+        const ac = mulRGB(trimRGB, 0.94);
+        if (alongX) {
+          for (const [end, nrm] of [[rx0, [-1, 0, 0]], [rx1, [1, 0, 0]]]) if (end >= x0 && end < x1) emitArch(G('solid'), false, Math.max(rz0, z0), Math.min(rz1, z1), end, c, nrm, ac);
+        } else {
+          for (const [end, nrm] of [[rz0, [0, 0, -1]], [rz1, [0, 0, 1]]]) if (end >= z0 && end < z1) emitArch(G('solid'), true, Math.max(rx0, x0), Math.min(rx1, x1), end, c, nrm, ac);
+        }
+      }
     }
     // solid blocks + contact shadows, props, decals, lamp bulbs
     for (const c of ch.c.crates) { emitBlock(ctx, c); if (quality === 'high') { const s = Math.min(5.5, Math.max(c.w, c.d) * 0.95), cx = c.x + c.w / 2, cz = c.z + c.d / 2; G('contact').quad([cx - s / 2, c.base + 0.012, cz + s / 2], [cx + s / 2, c.base + 0.012, cz + s / 2], [cx + s / 2, c.base + 0.012, cz - s / 2], [cx - s / 2, c.base + 0.012, cz - s / 2], [0, 1, 0], [[0, 1], [1, 1], [1, 0], [0, 0]], [1, 1, 1]); } }
@@ -200,7 +278,7 @@ export function buildWorld(scene, m, opts = {}) {
     for (const l of ch.c.lamps) G('bulb').box(l.x - 0.12, l.y - 0.52, l.z - 0.12, l.x + 0.12, l.y - 0.28, l.z + 0.12, 1, hexRGB(l.color), false);
     // ---- turn buffers into meshes ----
     const grp = new THREE.Group(); let tris = 0;
-    for (const k in geos) { const g = geos[k]; if (!g.i.length) continue; const mesh = g.mesh(mat(k), !NO_SHADOW.has(k)); if (k === 'contact') mesh.renderOrder = 1; grp.add(mesh); tris += g.tris; }
+    for (const k in geos) { const g = geos[k]; if (!g.i.length) continue; const mesh = g.mesh(mat(k), !NO_SHADOW.has(k)); if (k === 'contact' || k === 'ao') mesh.renderOrder = 1; grp.add(mesh); tris += g.tris; }
     grp.matrixAutoUpdate = false; ch.group = grp; ch.tris = tris; ch.built = true; root.add(grp);
   }
   function freeChunk(ch) { if (!ch.group) return; root.remove(ch.group); ch.group.traverse((o) => o.geometry?.dispose?.()); ch.group = null; ch.built = false; ch.tris = 0; ch.shown = false; }
@@ -251,9 +329,15 @@ export function buildWorld(scene, m, opts = {}) {
     return false;
   }
   // ---------- statics: outside ground, horizon, sky, lights ----------
-  const outsideKey = th.groundMat && PBR[th.groundMat] ? th.groundMat : 'sand';
-  const og = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ map: (() => { const [t] = PBR[outsideKey](); t.repeat.set(140, 140); texList.push(t); return t; })(), roughness: 1 }));
-  og.rotation.x = -Math.PI / 2; og.position.set(W / 2, -0.6, H / 2); og.receiveShadow = true; root.add(og);
+  // Coastal maps get an animated rippled sea instead of the default outside ground plane.
+  let waterTex = null;
+  const outsideKey = th.water ? 'water' : (th.groundMat && PBR[th.groundMat] ? th.groundMat : 'sand');
+  const outsideMap = th.water
+    ? (waterTex = TX.water(th.water))
+    : PBR[outsideKey]()[0];
+  outsideMap.repeat.set(th.water ? 42 : 140, th.water ? 42 : 140); texList.push(outsideMap);
+  const og = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshStandardMaterial({ map: outsideMap, roughness: th.water ? 0.28 : 1, metalness: th.water ? 0.2 : 0, envMapIntensity: th.water ? 1.25 : 0.6 }));
+  og.rotation.x = -Math.PI / 2; og.position.set(W / 2, th.water ? -0.75 : -0.6, H / 2); og.receiveShadow = true; root.add(og);
   {
     const hz = th.horizon || 'dunes'; const pos = [], col = [], seg = 96, R0 = Math.max(230, Math.max(W, H) * 0.9);
     const base = hz === 'forest' ? hexRGB('#44683c') : hz === 'mountains' ? hexRGB('#8d97a3') : hz === 'city' ? hexRGB(shadeHex(th.haze, 0.78)) : hexRGB('#cfa774');
@@ -275,6 +359,9 @@ export function buildWorld(scene, m, opts = {}) {
     const hm = new THREE.Mesh(hg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide })); hm.frustumCulled = false; root.add(hm);
   }
   const sunDir = new THREE.Vector3(...(th.sunDir || [-0.45, 0.62, 0.64])).normalize();
+  // A tiny equirectangular sky/sun gradient gives PBR materials believable ambient reflections for free.
+  const envTex = TX.envMap(th.skyTop || shadeHex(th.sky, 0.7), th.haze, shadeHex(th.floor, 0.8), sunDir.toArray());
+  scene.environment = envTex; texList.push(envTex);
   const skyTop = th.skyTop || shadeHex(th.sky, 0.7);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
@@ -420,6 +507,7 @@ export function buildWorld(scene, m, opts = {}) {
   function update(dt, cam, camObj) {
     for (const dm of doorMeshes) { const o = dm.d.open; dm.pivot.rotation.y = dm.d.swing * (o * o * (3 - 2 * o)) * Math.PI * 0.49; }
     t += dt; skyMat.uniforms.time.value = t; acc += dt; lampAcc += dt;
+    if (waterTex) waterTex.offset.set(t * 0.014, t * 0.009);
     if (cam) {
       // a quick turn or a moved camera triggers a refresh right away, otherwise ~12 times a second
       let force = !lastCam; if (camObj && lastCam) { camObj.getWorldDirection(_f); force = _f.dot(lastCam.dir) < 0.97 || Math.hypot(cam.x - lastCam.x, cam.z - lastCam.z) > 1.5; }
@@ -435,7 +523,7 @@ export function buildWorld(scene, m, opts = {}) {
     sun.intensity = sunInt(); sun.castShadow = !low; sun.shadow.mapSize.set(high ? 4096 : 2048, high ? 4096 : 2048); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
     bounce.visible = !low; if (motes) { motes.visible = !low; motes.geometry.setDrawRange(0, high ? 700 : q === 'medium' ? 350 : 0); }
     lampLights.forEach((l, i) => { l.visible = i < Q.lamps; });
-    for (const M of Object.values(mats)) if (M.normalMap) M.normalScale.set(low ? 0 : high ? 0.42 : 0.24, low ? 0 : high ? 0.42 : 0.24);
+    for (const M of Object.values(mats)) if (M.normalMap) M.normalScale.set(low ? 0 : high ? 0.5 : 0.28, low ? 0 : high ? 0.5 : 0.28);
     for (const ch of chunks) freeChunk(ch); lastCam = null; acc = 1; // geometry depends on quality (windows, contact shadows)
   }
   // Build everything around a camera before the first frame (loading screen) so there is no pop-in at spawn.
@@ -443,6 +531,7 @@ export function buildWorld(scene, m, opts = {}) {
   function buildAll() { if (meshOn) return; for (const ch of chunks) { if (!ch.built) buildChunk(ch); ch.group.visible = true; } }
   function dispose() {
     meshView?.dispose(); scene.remove(root); root.traverse((o) => { o.geometry?.dispose?.(); }); for (const M of Object.values(mats)) M.dispose?.(); for (const tx of texList) tx.dispose?.();
+    if (scene.environment === envTex) scene.environment = null;
   }
   const stats = () => ({ ...stat, lamps: Math.min(Q.lamps, lampList.length) });
   return { root, mats, sun, sky, update, setQuality, warm, buildAll, dispose, stats, chunks, exposure: th.exposure, theme: th, setCollisionOverlay, refreshCollisionOverlay, get meshView() { return meshView; } };
